@@ -1,0 +1,228 @@
+package stats
+
+import std.format
+import std.fs
+import std.parse
+import std.text
+
+// The words of the cases, line by line.
+struct source {
+    rest String
+    name String
+    numbers Sample
+
+    fn word(&self) String {
+        const end = text.Find(self.rest, " ") else {
+            panic("cases are cut short")
+        }
+        const word = text.Slice(self.rest, 0, end) else {
+            panic("slice")
+        }
+        const left = text.Slice(
+            self.rest,
+            end + 1,
+            text.ByteLen(self.rest)
+        ) else {
+            panic("slice")
+        }
+        self.rest = left
+        word
+    }
+
+    // Reads a line that ends with a blank and a line end.
+    fn line(&self) void {
+        self.name = self.word()
+        self.numbers = New()
+        while true {
+            const word = self.word()
+            if word == "\n" return
+            const number = parse.F64(word) else {
+                panic("not a number: " + word)
+            }
+            self.numbers.Add(number)
+        }
+    }
+}
+
+struct near {
+    room f64
+
+    fn check(self, name String, got f64, want f64) void {
+        var size = want
+        if want < 0.0 {
+            size = -want
+        }
+        var far = got - want
+        if far < 0.0 {
+            far = -far
+        }
+        if far <= self.room * size || far < 0.0000000000001 return
+        panic(name + ": " + format.F64(got) + " not " + format.F64(want))
+    }
+}
+
+fn describe(name String, one Sample, two Sample, numbers Sample) void {
+    const near = near { room = 0.000000001 }
+    const last = numbers.At(numbers.Len() - 1)
+    if name == "mean" {
+        near.check(name, one.Mean(), last)
+        var left = NewRunning()
+        var right = NewRunning()
+        var at usize = 0
+        while at < one.Len() {
+            if at < 2 {
+                left.Add(one.At(at))
+            } else {
+                right.Add(one.At(at))
+            }
+            at += 1
+        }
+        left.Merge(right)
+        near.check(name, left.Mean(), last)
+        near.check("running", left.Variance(), one.Variance())
+        expect(left.Min() == one.Min() && left.Max() == one.Max())
+    }
+    if name == "variance" {
+        near.check(name, one.Variance(), last)
+    }
+    if name == "quantile" {
+        near.check(name, one.Quantile(numbers.At(0)), last)
+    }
+    describeShape(name, one, two, numbers)
+}
+
+fn describeShape(name String, one Sample, two Sample, numbers Sample) void {
+    const near = near { room = 0.0000001 }
+    const last = numbers.At(numbers.Len() - 1)
+    if name == "skewness" {
+        near.check(name, one.Skewness(), last)
+    }
+    if name == "kurtosis" {
+        near.check(name, one.Kurtosis(), last)
+    }
+    if name == "covariance" {
+        near.check(name, one.Covariance(two), last)
+    }
+    if name == "correlation" {
+        near.check(name, one.Correlation(two), last)
+    }
+    if name == "line" {
+        const line = one.Line(two)
+        near.check(name, line.Slope, numbers.At(0))
+        near.check(name, line.Intercept, numbers.At(1))
+    }
+    if name == "same" {
+        const outcome = one.TestSame(two)
+        near.check(name, outcome.Statistic, numbers.At(0))
+        near.check(name, outcome.Degrees, numbers.At(1))
+    }
+}
+
+fn whole(value f64) u64 {
+    u64.From(wholePlace(value))
+}
+
+fn chances(name String, numbers Sample) void {
+    const near = near { room = 0.00000000001 }
+    const last = numbers.At(numbers.Len() - 1)
+    const first = numbers.At(0)
+    if name == "student" {
+        near.check(name, StudentBelow(first, numbers.At(1)), last)
+        const back = StudentAt(last, numbers.At(1))
+        near.check("student", StudentBelow(back, numbers.At(1)), last)
+    }
+    if name == "chi" {
+        near.check(name, ChiBelow(first, numbers.At(1)), last)
+    }
+    if name == "fisher" {
+        const got = FisherBelow(first, numbers.At(1), numbers.At(2))
+        near.check(name, got, last)
+    }
+    if name == "normal" {
+        near.check(name, NormalBelow(first), last)
+        near.check(name, NormalBelow(NormalAt(last)), last)
+    }
+    if name == "binomial" {
+        const tries = whole(numbers.At(1))
+        const got = BinomialUpTo(whole(first), tries, numbers.At(2))
+        near.check(name, got, last)
+    }
+    if name == "poisson" {
+        near.check(name, PoissonUpTo(whole(first), numbers.At(1)), last)
+    }
+}
+
+test "statistics are those of exact fractions" {
+    const file = fs.ReadTextSync("testdata/cases.txt", 1048576) else {
+        panic("cannot read the cases")
+    }
+    var source = source { rest = text.Copy(file) name = "" numbers = New() }
+    var one = New()
+    var two = New()
+    var seen = 0
+    while source.rest != "" {
+        source.line()
+        seen += 1
+        if source.name == "sample" {
+            one = source.numbers.Sorted()
+            one.bits = source.numbers.bits.Copy()
+            continue
+        }
+        if source.name == "other" {
+            two = source.numbers.Sorted()
+            two.bits = source.numbers.bits.Copy()
+            continue
+        }
+        describe(source.name, one, two, source.numbers)
+        chances(source.name, source.numbers)
+    }
+    expect(seen == 1800)
+}
+
+fn isNone(value f64) bool {
+    value != value
+}
+
+test "known values and edges" {
+    const near = near { room = 0.000001 }
+    near.check("normal", NormalAt(0.975), 1.959963984540054)
+    near.check("student", StudentAt(0.975, 10.0), 2.2281388519649385)
+    expect(isNone(NormalAt(1.5)) && NormalAt(0.5) == 0.0)
+    expect(NormalAt(0.0) < -1e300 && NormalAt(1.0) > 1e300)
+    const empty = New()
+    expect(isNone(empty.Mean()) && isNone(empty.Median()))
+    expect(isNone(empty.Min()) && empty.Sum() == 0.0)
+    expect(isNone(Of([1.0]).Variance()) && Of([1.0]).Median() == 1.0)
+    // The small number is lost without care.
+    expect(Of([1e100, 1.0, -1e100]).Sum() == 1.0)
+    const sorted = Of([3.0, -1.0, 0.0, -20.5, 2.0]).Sorted()
+    expect(sorted.At(0) == -20.5 && sorted.At(1) == -1.0)
+    expect(sorted.At(2) == 0.0 && sorted.At(4) == 3.0)
+    near.check("geometric", Of([1.0, 10.0, 100.0]).GeometricMean(), 10.0)
+    near.check("harmonic", Of([40.0, 60.0]).HarmonicMean(), 48.0)
+    expect(Of([1.0, 2.0, 3.0, 1000.0, 2.0]).MedianDistance() == 1.0)
+}
+
+test "ranks, parts and tests" {
+    const rising = Of([1.0, 2.0, 3.0, 4.0, 5.0])
+    const near = near { room = 0.000001 }
+    const curve = Of([1.0, 8.0, 27.0, 64.0, 125.0])
+    near.check("ranks", rising.RankCorrelation(curve), 1.0)
+    const ties = ranks(Of([5.0, 1.0, 5.0, 9.0]))
+    expect(ties.At(0) == 2.5 && ties.At(1) == 1.0 && ties.At(3) == 4.0)
+    near.check("line", rising.Line(Of([2.0, 4.0, 6.0, 8.0, 10.0])).Fit, 1.0)
+    expect(isNone(rising.Correlation(Of([1.0]))))
+    const parts = Of([0.0, 1.0, 2.0, 3.0, 10.0]).Histogram(5)
+    expect(parts.At(0) == 2 && parts.At(1) == 2 && parts.At(4) == 1)
+    expect(Of([4.0, 4.0]).Histogram(3).At(0) == 2)
+    const dice = Of([16.0, 18.0, 16.0, 14.0, 12.0, 12.0])
+    const even = Of([16.0, 16.0, 16.0, 16.0, 16.0, 8.0])
+    const outcome = dice.TestCounts(even)
+    near.check("counts", outcome.Statistic, 3.5)
+    near.check("counts", outcome.Chance, 0.6233876277495822)
+    const range = rising.MeanRange(0.95)
+    near.check("range", range.Low, 1.036756838522439)
+    near.check("range", range.High, 4.9632431614775605)
+    const pairs = rising.TestPairs(Of([1.5, 2.0, 3.5, 5.0, 5.0]))
+    near.check("pairs", pairs.Statistic, -2.1380899352993947)
+}

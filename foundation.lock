@@ -1,0 +1,9 @@
+format foundation.lock/v1
+root stats 0.1.0
+target linux
+package math 0.1.0 sha256:c85a8fa6ce0887c496e1ea3663f61731729010dbcbfb3b7495c38047d06ba883 registry foundation
+package reals 0.1.5 sha256:d3367b4b3f477dd2f021b2acf5dca46ae6a6b8dfa79ae07d300cbed926de5551 registry foundation
+package vec 0.1.1 sha256:807efa5e5ae85ba623be9be18ddd394d797cafe400a2fd752afbc3e5842d3bbb registry foundation
+edge stats math
+edge stats reals
+edge stats vec

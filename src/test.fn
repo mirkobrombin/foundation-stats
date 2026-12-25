@@ -1,0 +1,99 @@
+package stats
+
+import reals
+
+// The outcome of a test.
+struct Outcome {
+    // Holds the number that the test compares with a distribution.
+    Statistic f64
+    // Holds the degrees of freedom of the distribution.
+    Degrees f64
+    // Tells the chance of an outcome at least as far off by luck alone. Below
+    // 0.05 it is often called significant.
+    Chance f64
+}
+
+// A range of numbers.
+struct Range {
+    // Holds where the range starts.
+    Low f64
+    // Holds where the range ends.
+    High f64
+}
+
+fn student(statistic f64, degrees f64) Outcome {
+    Outcome {
+        Statistic = statistic
+        Degrees = degrees
+        Chance = 2.0 * StudentBelow(-reals.Abs(statistic), degrees)
+    }
+}
+
+methods Sample {
+    // Returns the range that holds the true mean with this confidence, such as
+    // 0.95.
+    fn MeanRange(self, confidence f64) Range {
+        const mean = self.Mean()
+        const share = (1.0 - confidence) / 2.0
+        const steps = -StudentAt(share, self.count() - 1.0)
+        const room = steps * self.Deviation() / reals.Sqrt(self.count())
+        Range { Low = mean - room High = mean + room }
+    }
+
+    // Tests whether the numbers come from a whole with this mean.
+    fn TestMean(self, mean f64) Outcome {
+        const wrong = self.Deviation() / reals.Sqrt(self.count())
+        student((self.Mean() - mean) / wrong, self.count() - 1.0)
+    }
+
+    // Tests whether two groups come from wholes with the same mean, after
+    // Welch: they may differ in variance and size.
+    fn TestSame(self, other Sample) Outcome {
+        const mine = self.Variance() / self.count()
+        const others = other.Variance() / other.count()
+        const both = mine + others
+        const degrees = both * both /
+            (
+            mine * mine / (self.count() - 1.0) +
+            others * others / (other.count() - 1.0)
+        )
+        student((self.Mean() - other.Mean()) / reals.Sqrt(both), degrees)
+    }
+
+    // Tests whether pairs of numbers, such as before and after, have the same
+    // mean.
+    fn TestPairs(self, other Sample) Outcome {
+        var change = New()
+        var at usize = 0
+        while self.Len() == other.Len() && at < self.Len() {
+            change.Add(self.At(at) - other.At(at))
+            at += 1
+        }
+        change.TestMean(0.0)
+    }
+
+    // Tests whether counts are those expected, after Pearson. Every expected
+    // count should be 5 at least.
+    fn TestCounts(self, expected Sample) Outcome {
+        if self.Len() != expected.Len() || self.Len() < 2 {
+            return Outcome {
+                Statistic = none()
+                Degrees = none()
+                Chance = none()
+            }
+        }
+        var sum = newSum()
+        var at usize = 0
+        while at < self.Len() {
+            const far = self.At(at) - expected.At(at)
+            sum.add(far * far / expected.At(at))
+            at += 1
+        }
+        const degrees = self.count() - 1.0
+        Outcome {
+            Statistic = sum.value()
+            Degrees = degrees
+            Chance = gammaOver(degrees / 2.0, sum.value() / 2.0)
+        }
+    }
+}

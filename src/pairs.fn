@@ -1,0 +1,101 @@
+package stats
+
+import reals
+
+// The line that fits pairs of numbers best.
+struct Line {
+    // Tells how much the second number grows with the first one.
+    Slope f64
+    // Holds the second number where the first one is zero.
+    Intercept f64
+    // Tells which share of the variance the line explains, from 0 to 1.
+    Fit f64
+
+    // Returns the point of the line at a number.
+    fn At(self, value f64) f64 {
+        self.Intercept + self.Slope * value
+    }
+}
+
+// Sums the products of the distances from both means.
+fn together(left Sample, right Sample) f64 {
+    const leftMean = left.Mean()
+    const rightMean = right.Mean()
+    var sum = newSum()
+    var at usize = 0
+    while at < left.Len() {
+        sum.add((left.At(at) - leftMean) * (right.At(at) - rightMean))
+        at += 1
+    }
+    sum.value()
+}
+
+// Returns the ranks of the numbers from 1 up. Equal numbers share the mean of
+// their ranks.
+fn ranks(sample Sample) Sample {
+    const order = sample.Sorted()
+    var out = New()
+    var at usize = 0
+    while at < sample.Len() {
+        const value = sample.At(at)
+        const below = placeIn(order, value, false)
+        const upTo = placeIn(order, value, true)
+        out.Add((reals.OfUnsigned(u64.From(below + upTo)) + 1.0) / 2.0)
+        at += 1
+    }
+    out
+}
+
+// Counts the numbers below a value, or up to it, among numbers in order.
+fn placeIn(order Sample, value f64, upTo bool) usize {
+    var low usize = 0
+    var high = order.Len()
+    while low < high {
+        const middle = (low + high) / 2
+        const found = order.At(middle)
+        if found < value || (upTo && found == value) {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    low
+}
+
+methods Sample {
+    // Returns the covariance of pairs, the first number of each from this
+    // sample. It is not a number when the samples differ in size.
+    fn Covariance(self, other Sample) f64 {
+        if self.Len() != other.Len() || self.Len() < 2 return none()
+        together(self, other) / (self.count() - 1.0)
+    }
+
+    // Tells how well a line fits pairs of numbers, from -1 for one that falls
+    // over 0 to 1 for one that rises, after Pearson.
+    fn Correlation(self, other Sample) f64 {
+        if self.Len() != other.Len() || self.Len() < 2 return none()
+        const all = together(self, self) * together(other, other)
+        reals.Clamped(together(self, other) / reals.Sqrt(all), -1.0, 1.0)
+    }
+
+    // Tells how well both numbers of the pairs rise together, by a line or
+    // not, after Spearman.
+    fn RankCorrelation(self, other Sample) f64 {
+        ranks(self).Correlation(ranks(other))
+    }
+
+    // Returns the line that tells the other numbers from these with the least
+    // squares.
+    fn Line(self, other Sample) Line {
+        const correlation = self.Correlation(other)
+        if correlation != correlation && self.Len() != other.Len() {
+            return Line { Slope = none() Intercept = none() Fit = none() }
+        }
+        const slope = together(self, other) / together(self, self)
+        Line {
+            Slope = slope
+            Intercept = other.Mean() - slope * self.Mean()
+            Fit = correlation * correlation
+        }
+    }
+}

@@ -1,0 +1,182 @@
+package stats
+
+import math
+import reals
+
+// Returns the share of the gamma distribution with this shape below a value.
+fn gammaBelow(shape f64, value f64) f64 {
+    if value != value return none()
+    if value <= 0.0 return 0.0
+    if value > 1e300 return 1.0
+    if value > shape + 1.0 return 1.0 - gammaAbove(shape, value)
+    const scale = reals.Exp(
+        shape * reals.Log(value) - value - math.LogGamma(shape)
+    )
+    var term = 1.0 / shape
+    var total = term
+    var at = shape
+    while term > total * 0.00000000000000001 {
+        at += 1.0
+        term = term * value / at
+        total += term
+    }
+    total * scale
+}
+
+// Returns the share above a value, by a continued fraction after Lentz. The
+// value must be larger than the shape.
+fn gammaAbove(shape f64, value f64) f64 {
+    const scale = reals.Exp(
+        shape * reals.Log(value) - value - math.LogGamma(shape)
+    )
+    var low = value + 1.0 - shape
+    var c = 1e300
+    var d = 1.0 / low
+    var out = d
+    var turn = 1.0
+    var step = 0.0
+    while reals.Abs(step - 1.0) > 0.0000000000000003 && turn < 100000.0 {
+        const top = turn * (shape - turn)
+        low += 2.0
+        d = 1.0 / (low + top * d)
+        c = low + top / c
+        step = c * d
+        out = out * step
+        turn += 1.0
+    }
+    out * scale
+}
+
+// Returns the share of the gamma distribution above a value, which stays exact
+// where it is small.
+fn gammaOver(shape f64, value f64) f64 {
+    if value > shape + 1.0 return gammaAbove(shape, value)
+    1.0 - gammaBelow(shape, value)
+}
+
+// Returns the share of the beta distribution below a value from 0 to 1.
+fn betaBelow(first f64, second f64, value f64) f64 {
+    if value != value return none()
+    if value <= 0.0 return 0.0
+    if value >= 1.0 return 1.0
+    // The fraction is quick on one side of the middle only.
+    if value > (first + 1.0) / (first + second + 2.0) {
+        return 1.0 - betaPart(second, first, 1.0 - value)
+    }
+    betaPart(first, second, value)
+}
+
+fn betaPart(first f64, second f64, value f64) f64 {
+    const scale = reals.Exp(
+        math.LogGamma(first + second) - math.LogGamma(first) -
+        math.LogGamma(second) + first * reals.Log(value) +
+        second * math.Log1Plus(-value)
+    )
+    var c = 1.0
+    var d = 1.0 / (1.0 - (first + second) * value / (first + 1.0))
+    var out = d
+    var turn = 1.0
+    var step = 0.0
+    while reals.Abs(step - 1.0) > 0.0000000000000003 && turn < 100000.0 {
+        const twice = first + 2.0 * turn
+        const even = turn * (second - turn) * value /
+            ((twice - 1.0) * twice)
+        d = 1.0 / (1.0 + even * d)
+        c = 1.0 + even / c
+        out = out * d * c
+        const odd = -(first + turn) * (first + second + turn) * value /
+            (twice * (twice + 1.0))
+        d = 1.0 / (1.0 + odd * d)
+        c = 1.0 + odd / c
+        step = c * d
+        out = out * step
+        turn += 1.0
+    }
+    out * scale / first
+}
+
+// Returns the share of a normal distribution below a value, which is given in
+// deviations from the mean.
+fn NormalBelow(value f64) f64 {
+    0.5 * math.Erfc(-value / 1.4142135623730951)
+}
+
+// Returns the value in deviations from the mean that a share of a normal
+// distribution is below: about 1.645 for 0.95.
+fn NormalAt(share f64) f64 {
+    if !(share >= 0.0 && share <= 1.0) return none()
+    if share == 0.5 return 0.0
+    if share > 0.5 return -NormalAt(1.0 - share)
+    if share == 0.0 return -1.0 / share
+    // An estimate for the tail, which steps of Halley make exact.
+    const t = reals.Sqrt(-2.0 * reals.Log(share))
+    var out = (2.30753 + 0.27061 * t) /
+        (1.0 + (0.99229 + 0.04481 * t) * t) - t
+    var turn = 0
+    while turn < 4 {
+        const density = 0.3989422804014327 * reals.Exp(-out * out / 2.0)
+        const wrong = (NormalBelow(out) - share) / density
+        const step = wrong / (1.0 + out * wrong / 2.0)
+        out -= step
+        turn += 1
+    }
+    out
+}
+
+// Returns the share of the distribution of Student below a value.
+fn StudentBelow(value f64, degrees f64) f64 {
+    const square = value * value
+    const tail = 0.5 *
+        betaBelow(degrees / 2.0, 0.5, degrees / (degrees + square))
+    if value > 0.0 return 1.0 - tail
+    tail
+}
+
+// Returns the value that a share of the distribution of Student is below.
+fn StudentAt(share f64, degrees f64) f64 {
+    if !(share > 0.0 && share < 1.0) return none()
+    if share == 0.5 return 0.0
+    if share > 0.5 return -StudentAt(1.0 - share, degrees)
+    var low = -1.0
+    while StudentBelow(low, degrees) > share {
+        low = low * 2.0
+    }
+    var high = 0.0
+    while true {
+        const middle = (low + high) / 2.0
+        if middle <= low || middle >= high return middle
+        if StudentBelow(middle, degrees) < share {
+            low = middle
+        } else {
+            high = middle
+        }
+    }
+    low
+}
+
+// Returns the share of the chi-squared distribution below a value.
+fn ChiBelow(value f64, degrees f64) f64 {
+    gammaBelow(degrees / 2.0, value / 2.0)
+}
+
+// Returns the share of the distribution of Fisher below a value.
+fn FisherBelow(value f64, upper f64, lower f64) f64 {
+    if value <= 0.0 return 0.0
+    betaBelow(upper / 2.0, lower / 2.0, upper * value / (upper * value + lower))
+}
+
+// Returns the chance of this many successes at most, in this many tries that
+// succeed with the same chance.
+fn BinomialUpTo(count u64, tries u64, chance f64) f64 {
+    if count >= tries return 1.0
+    betaBelow(
+        reals.OfUnsigned(tries - count),
+        reals.OfUnsigned(count + 1),
+        1.0 - chance
+    )
+}
+
+// Returns the chance of this many events at most, where so many are usual.
+fn PoissonUpTo(count u64, mean f64) f64 {
+    gammaOver(reals.OfUnsigned(count + 1), mean)
+}

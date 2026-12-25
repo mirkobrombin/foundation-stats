@@ -1,0 +1,412 @@
+package stats
+
+import reals
+import vec
+
+// A sum of real numbers that keeps what rounding loses, after Neumaier.
+struct sum {
+    total f64
+    lost f64
+
+    fn add(&self, value f64) void {
+        const next = self.total + value
+        var lost = (value - next) + self.total
+        if reals.Abs(self.total) >= reals.Abs(value) {
+            lost = (self.total - next) + value
+        }
+        self.lost += lost
+        self.total = next
+    }
+
+    fn value(self) f64 {
+        // Infinite numbers lose nothing that could be told.
+        if self.lost != self.lost return self.total
+        self.total + self.lost
+    }
+}
+
+fn newSum() sum {
+    sum { total = 0.0 lost = 0.0 }
+}
+
+fn none() f64 {
+    const zero = 0.0
+    zero / zero
+}
+
+// Numbers that were measured. What a method cannot tell from them, such as
+// the mean of none, is not a number.
+struct Sample {
+    bits vec.Words
+
+    // Adds a number.
+    fn Add(&self, value f64) void {
+        self.bits.Push(reals.Bits(value))
+    }
+
+    // Counts the numbers.
+    fn Len(self) usize {
+        self.bits.Len()
+    }
+
+    fn count(self) f64 {
+        reals.OfUnsigned(u64.From(self.bits.Len()))
+    }
+
+    // Returns the number at a position. A position past the end panics.
+    fn At(self, index usize) f64 {
+        reals.FromBits(self.bits.At(index))
+    }
+
+    // Returns the sum. Small numbers count even beside large ones.
+    fn Sum(self) f64 {
+        var sum = newSum()
+        var at usize = 0
+        while at < self.Len() {
+            sum.add(self.At(at))
+            at += 1
+        }
+        sum.value()
+    }
+
+    // Returns the mean.
+    fn Mean(self) f64 {
+        self.Sum() / self.count()
+    }
+
+    // Returns the mean of a power of the distances from the mean.
+    fn moment(self, power i32) f64 {
+        const mean = self.Mean()
+        var sum = newSum()
+        var at usize = 0
+        while at < self.Len() {
+            const far = self.At(at) - mean
+            var part = far
+            var turn = 1
+            while turn < power {
+                part = part * far
+                turn += 1
+            }
+            sum.add(part)
+            at += 1
+        }
+        sum.value() / self.count()
+    }
+
+    // Returns the variance of all numbers there are.
+    fn PopulationVariance(self) f64 {
+        self.moment(2)
+    }
+
+    // Returns the variance that the numbers tell about a larger whole they
+    // were taken from. It needs two numbers.
+    fn Variance(self) f64 {
+        if self.Len() < 2 return none()
+        self.moment(2) * self.count() / (self.count() - 1.0)
+    }
+
+    // Returns the standard deviation, the root of `Variance`.
+    fn Deviation(self) f64 {
+        reals.Sqrt(self.Variance())
+    }
+
+    // Tells how much longer the tail is on the right than on the left.
+    fn Skewness(self) f64 {
+        const variance = self.moment(2)
+        self.moment(3) / (variance * reals.Sqrt(variance))
+    }
+
+    // Tells how heavy the tails are beside those of a normal distribution,
+    // which gives 0.
+    fn Kurtosis(self) f64 {
+        const variance = self.moment(2)
+        self.moment(4) / (variance * variance) - 3.0
+    }
+
+    // Returns the mean that suits growth and ratios. All numbers must be above
+    // zero.
+    fn GeometricMean(self) f64 {
+        var sum = newSum()
+        var at usize = 0
+        while at < self.Len() {
+            sum.add(reals.Log(self.At(at)))
+            at += 1
+        }
+        reals.Exp(sum.value() / self.count())
+    }
+
+    // Returns the mean that suits speeds over the same way. All numbers must
+    // be above zero.
+    fn HarmonicMean(self) f64 {
+        var sum = newSum()
+        var at usize = 0
+        while at < self.Len() {
+            sum.add(1.0 / self.At(at))
+            at += 1
+        }
+        self.count() / sum.value()
+    }
+
+    // Returns the numbers in order, the lowest first.
+    fn Sorted(self) Sample {
+        Sample { bits = sorted(self.bits) }
+    }
+
+    // Returns the lowest number.
+    fn Min(self) f64 {
+        self.edge(false)
+    }
+
+    // Returns the highest number.
+    fn Max(self) f64 {
+        self.edge(true)
+    }
+
+    fn edge(self, highest bool) f64 {
+        if self.Len() == 0 return none()
+        var out = self.At(0)
+        var at usize = 1
+        while at < self.Len() {
+            const value = self.At(at)
+            const isMore = value > out
+            if value != out && isMore == highest {
+                out = value
+            }
+            at += 1
+        }
+        out
+    }
+
+    // Returns the number in the middle.
+    fn Median(self) f64 {
+        self.Quantile(0.5)
+    }
+
+    // Returns the number that a part of the others is below, such as 0.95 for
+    // all but the highest twentieth. Between two numbers it takes a point on
+    // the line, as spreadsheets do. For several parts of the same numbers, sort
+    // them once and use `QuantileOfSorted`.
+    fn Quantile(self, part f64) f64 {
+        self.Sorted().QuantileOfSorted(part)
+    }
+
+    // Returns what `Quantile` does, for numbers that are in order.
+    fn QuantileOfSorted(self, part f64) f64 {
+        if self.Len() == 0 || !(part >= 0.0 && part <= 1.0) return none()
+        const place = part * (self.count() - 1.0)
+        const low = reals.Floor(place)
+        const at = wholePlace(place)
+        const first = self.At(at)
+        if place == low return first
+        first + (self.At(at + 1) - first) * (place - low)
+    }
+
+    // Returns the median of the distances from the median, which a few wrong
+    // numbers do not move.
+    fn MedianDistance(self) f64 {
+        const middle = self.Median()
+        var far = New()
+        var at usize = 0
+        while at < self.Len() {
+            far.Add(reals.Abs(self.At(at) - middle))
+            at += 1
+        }
+        far.Median()
+    }
+
+    // Counts the numbers in parts of the same width from the lowest number to
+    // the highest one, which is in the last part.
+    fn Histogram(self, parts usize) vec.Words {
+        var out = vec.NewWords()
+        out.Resize(parts, 0)
+        if parts == 0 || self.Len() == 0 return out
+        const low = self.Min()
+        const width = (self.Max() - low) / reals.OfUnsigned(u64.From(parts))
+        var at usize = 0
+        while at < self.Len() {
+            var place usize = 0
+            if width > 0.0 {
+                place = wholePlace((self.At(at) - low) / width)
+            }
+            if place >= parts {
+                place = parts - 1
+            }
+            out.Set(place, out.At(place) + 1)
+            at += 1
+        }
+        out
+    }
+}
+
+fn wholePlace(value f64) usize {
+    const place = usize.From(reals.Whole(value)) else {
+        return 0
+    }
+    place
+}
+
+// Returns bits whose order as whole numbers is that of the real numbers.
+fn orderly(bits u64) u64 {
+    const sign u64 = 0x8000000000000000
+    if bits >= sign return bits ^ 0xFFFFFFFFFFFFFFFF
+    bits | sign
+}
+
+fn unorderly(bits u64) u64 {
+    const sign u64 = 0x8000000000000000
+    if bits >= sign return bits ^ sign
+    bits ^ 0xFFFFFFFFFFFFFFFF
+}
+
+// Sorts by one byte after the other, the lowest first.
+fn sorted(bits vec.Words) vec.Words {
+    var from = vec.NewWords()
+    var at usize = 0
+    while at < bits.Len() {
+        from.Push(orderly(bits.At(at)))
+        at += 1
+    }
+    var shift u64 = 0
+    while shift < 64 {
+        from = byByte(from, shift)
+        shift += 8
+    }
+    at = 0
+    while at < from.Len() {
+        from.Set(at, unorderly(from.At(at)))
+        at += 1
+    }
+    from
+}
+
+fn byByte(from vec.Words, shift u64) vec.Words {
+    var starts = vec.NewWords()
+    starts.Resize(257, 0)
+    var at usize = 0
+    while at < from.Len() {
+        const byte = usize.From((from.At(at) >> shift) & 255)
+        starts.Set(byte + 1, starts.At(byte + 1) + 1)
+        at += 1
+    }
+    at = 0
+    while at < 256 {
+        starts.Set(at + 1, starts.At(at + 1) + starts.At(at))
+        at += 1
+    }
+    var out = vec.NewWords()
+    out.Resize(from.Len(), 0)
+    at = 0
+    while at < from.Len() {
+        const value = from.At(at)
+        const byte = usize.From((value >> shift) & 255)
+        const place = starts.At(byte)
+        out.Set(usize.From(place), value)
+        starts.Set(byte, place + 1)
+        at += 1
+    }
+    out
+}
+
+// Makes a sample without numbers.
+fn New() Sample {
+    Sample { bits = vec.NewWords() }
+}
+
+// Makes a sample from numbers.
+fn Of(values [f64]) Sample {
+    var out = New()
+    for value in values {
+        out.Add(value)
+    }
+    out
+}
+
+// A summary of numbers that are not kept, for streams without an end.
+struct Running {
+    count u64
+    mean f64
+    square f64
+    low f64
+    high f64
+
+    // Adds a number.
+    fn Add(&self, value f64) void {
+        if self.count == 0 || value < self.low {
+            self.low = value
+        }
+        if self.count == 0 || value > self.high {
+            self.high = value
+        }
+        self.count += 1
+        const far = value - self.mean
+        const step = far / reals.OfUnsigned(self.count)
+        self.mean += step
+        const left = value - self.mean
+        self.square += far * left
+    }
+
+    // Adds what another summary has seen.
+    fn Merge(&self, other Running) void {
+        if other.count == 0 return
+        if self.count == 0 {
+            self.count = other.count
+            self.mean = other.mean
+            self.square = other.square
+            self.low = other.low
+            self.high = other.high
+            return
+        }
+        const mine = reals.OfUnsigned(self.count)
+        const others = reals.OfUnsigned(other.count)
+        const far = other.mean - self.mean
+        self.count += other.count
+        const moved = far * others / (mine + others)
+        self.mean += moved
+        const between = far * far * mine * others / (mine + others)
+        self.square += other.square + between
+        const low = reals.Smaller(self.low, other.low)
+        const high = reals.Larger(self.high, other.high)
+        self.low = low
+        self.high = high
+    }
+
+    // Counts the numbers.
+    fn Len(self) u64 {
+        self.count
+    }
+
+    // Returns the mean.
+    fn Mean(self) f64 {
+        if self.count == 0 return none()
+        self.mean
+    }
+
+    // Returns the variance that the numbers tell about a larger whole. It
+    // needs two numbers.
+    fn Variance(self) f64 {
+        if self.count < 2 return none()
+        self.square / reals.OfUnsigned(self.count - 1)
+    }
+
+    // Returns the standard deviation, the root of `Variance`.
+    fn Deviation(self) f64 {
+        reals.Sqrt(self.Variance())
+    }
+
+    // Returns the lowest number.
+    fn Min(self) f64 {
+        if self.count == 0 return none()
+        self.low
+    }
+
+    // Returns the highest number.
+    fn Max(self) f64 {
+        if self.count == 0 return none()
+        self.high
+    }
+}
+
+// Starts a summary.
+fn NewRunning() Running {
+    Running { count = 0 mean = 0.0 square = 0.0 low = 0.0 high = 0.0 }
+}
